@@ -340,9 +340,63 @@ class TestPegSolitaireAcceptanceCriteria(unittest.TestCase):
             Gui.game_status_message,
             "Victory!"
         )
+    # --------------------------------------------------
+    # RECORDING / REPLAY ACCEPTANCE TESTS
+    # --------------------------------------------------
 
+    def test_recording_starts_with_initial_board(self):
+
+        Gui.start_recording()
+
+        self.assertTrue(Gui.recording_active)
+
+        self.assertEqual(
+            Gui.recording_data["events"][0]["type"],
+            "start"
+        )
+
+        self.assertEqual(
+            Gui.recording_data["events"][0]["board"],
+            Gui.board_layout
+        )
+
+        Gui.stop_recording(save_file=False)
+
+
+    def test_recording_captures_successful_move(self):
+
+        Gui.start_recording()
+
+        self.assertTrue(
+            Gui.attempt_move((5, 3), (3, 3))
+        )
+
+        self.assertEqual(
+            Gui.recording_data["events"][-1]["type"],
+            "move"
+        )
+
+        self.assertEqual(
+            len(Gui.recording_data["events"]),
+            2
+        )
+
+        Gui.stop_recording(save_file=False)
+
+
+    def test_recording_captures_randomized_board(self):
+
+        Gui.start_recording()
+
+        Gui.randomize_board()
+
+        self.assertEqual(
+            Gui.recording_data["events"][-1]["type"],
+            "randomize"
+        )
+
+        Gui.stop_recording(save_file=False)
 
 if __name__ == '__main__':
 
     unittest.main(verbosity=2)
-
