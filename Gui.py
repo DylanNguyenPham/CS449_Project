@@ -1,6 +1,8 @@
-
 import pygame
 import random
+import json
+import tkinter as tk
+from tkinter import filedialog
 from Classes import Button, Dropdown
 
 pygame.init()
@@ -33,6 +35,14 @@ game_status_message = "Active Game"
 show_reset_confirm = False
 game_mode = "Manual"
 
+# Game recording and replay state
+recording_active = False
+recording_data = None
+replay_frames = []
+replay_active = False
+replay_frame_index = 0
+REPLAY_INTERVAL = 500
+last_replay_time = 0
 
 # Function to dynamically build board matrices
 def generate_board(size_str, board_type):
@@ -64,11 +74,9 @@ def generate_board(size_str, board_type):
 
     return board
 
-
 # UI Position Specs
 _menu_w, _menu_h = 170, 32
 _menu_x = BG_WIDTH - _menu_w - 30
-
 
 # Dropdown Menus
 size_dd = Dropdown(
@@ -93,13 +101,11 @@ peg_dd = Dropdown(
 
 dropdowns = [size_dd, type_dd, bg_dd, peg_dd]
 
-
 # Initial Board State
 board_layout = generate_board(
     size_dd.get_selected(),
     type_dd.get_selected()
 )
-
 
 # Action Buttons
 new_game_btn = Button(
@@ -126,6 +132,17 @@ stop_auto_btn = Button(
     (255, 255, 255), (190, 60, 60), (230, 80, 80)
 )
 
+record_game_btn = Button(
+    _menu_x, 470, _menu_w, _menu_h,
+    "Record Game", font_button,
+    (255, 255, 255), (40, 100, 180), (60, 130, 210)
+)
+
+replay_game_btn = Button(
+    _menu_x, 510, _menu_w, _menu_h,
+    "Replay Game", font_button,
+    (255, 255, 255), (120, 90, 160), (150, 120, 190)
+)
 
 # Confirmation Dialog Buttons
 confirm_yes_btn = Button(
@@ -139,8 +156,6 @@ confirm_no_btn = Button(
     "Cancel", font_button,
     (255, 255, 255), (80, 80, 80), (120, 120, 120)
 )
-
-
 # --------------------------------------------------
 # BOARD POSITION AND RESET FUNCTIONS
 # --------------------------------------------------
@@ -153,6 +168,174 @@ def get_board_start_pos():
     start_y = (BG_HEIGHT - board_pixel_size) // 2 + 20
 
     return max(40, start_x), max(40, start_y)
+
+
+def _record_snapshot(event_type="snapshot"):
+    """Capture the current board in the active recording."""
+    if recording_active and recording_data is not None:
+        recording_data["events"].append({
+            "type": event_type,
+            "board": [row[:] for row in board_layout],
+            "mode": game_mode
+        })
+
+
+def start_recording():
+    global recording_active, recording_data, game_status_message
+
+    # Do not stop Autoplay when recording begins.
+
+    recording_data = {
+        "format": "PegSolitaireReplay",
+        "version": 1,
+        "board_size": size_dd.get_selected(),
+        "board_type": type_dd.get_selected(),
+        "events": [{
+            "type": "start",
+            "board": [row[:] for row in board_layout],
+            "mode": game_mode
+        }]
+    }
+
+    recording_active = True
+    record_game_btn.text = "Stop Recording"
+    game_status_message = "Recording..."
+
+    return True
+
+
+def stop_recording(save_file=True):
+    global recording_active, recording_data, game_status_message
+
+    if not recording_active or recording_data is None:
+        return False
+
+    recording_active = False
+    record_game_btn.text = "Record Game"
+
+    data_to_save = recording_data
+    recording_data = None
+
+    if save_file:
+        root = tk.Tk()
+        root.withdraw()
+
+        filename = filedialog.asksaveasfilename(
+            title="Save Peg Solitaire Recording",
+            defaultextension=".json",
+            filetypes=[
+                ("Peg Solitaire recordings", "*.json"),
+                ("Text files", "*.txt")
+            ]
+        )
+
+        root.destroy()
+
+        if filename:
+            with open(filename, "w", encoding="utf-8") as f:
+                json.dump(data_to_save, f, indent=2)
+
+            game_status_message = "Recording Saved"
+
+        else:
+            game_status_message = "Recording Stopped (not saved)"
+
+    return True
+
+
+def load_replay():
+    global replay_frames, replay_active, replay_frame_index
+    global last_replay_time, selected_peg, game_mode
+    global game_status_message
+
+    stop_auto_play()
+
+    root = tk.Tk()
+    root.withdraw()
+
+    filename = filedialog.askopenfilename(
+        title="Open Peg Solitaire Recording",
+        filetypes=[
+            ("Peg Solitaire recordings", "*.json"),
+            ("Text files", "*.txt")
+        ]
+    )
+
+    root.destroy()
+
+    if not filename:
+        return False
+
+    try:
+        with open(filename, "r", encoding="utf-8") as f:
+            data = json.load(f)
+
+        if data.get("format") != "PegSolitaireReplay" or not data.get("events"):
+            raise ValueError("File is not a valid Peg Solitaire recording.")
+
+        replay_frames = [
+            event["board"]
+            for event in data["events"]
+            if "board" in event
+        ]
+
+        if not replay_frames:
+            raise ValueError("Recording has no board frames.")
+
+        replay_frame_index = 0
+
+        board_layout[:] = [
+            row[:] for row in replay_frames[0]
+        ]
+
+        replay_active = len(replay_frames) > 1
+        last_replay_time = pygame.time.get_ticks()
+        selected_peg = None
+        game_mode = "Replay"
+
+        game_status_message = (
+            "Replay: Running"
+            if replay_active
+            else "Replay Loaded"
+        )
+
+        return True
+
+    except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+
+        game_status_message = f"Replay Error: {exc}"
+        replay_active = False
+
+        return False
+
+
+def update_replay(current_time=None):
+    global replay_active, replay_frame_index
+    global last_replay_time, game_status_message
+
+    if not replay_active:
+        return
+
+    if current_time is None:
+        current_time = pygame.time.get_ticks()
+
+    if current_time - last_replay_time >= REPLAY_INTERVAL:
+
+        last_replay_time = current_time
+        replay_frame_index += 1
+
+        if replay_frame_index >= len(replay_frames):
+
+            replay_active = False
+            game_status_message = "Replay Finished"
+
+            return
+
+        board_layout[:] = [
+            row[:] for row in replay_frames[replay_frame_index]
+        ]
+
+        game_status_message = "Replay: Running"
 
 
 def reset_board():
@@ -174,6 +357,7 @@ def reset_board():
     game_status_message = "Active Game"
     show_reset_confirm = False
     game_mode = "Manual"
+    _record_snapshot("new_game")
 
 
 def count_pegs():
@@ -252,7 +436,6 @@ def has_valid_moves():
 # GAME OVER AND VICTORY DETECTION
 # --------------------------------------------------
 
-
 def check_game_over():
     global game_status_message
     global auto_play_active
@@ -280,11 +463,9 @@ def check_game_over():
     return False
 
 
-
 # --------------------------------------------------
 # MANUAL GAME MODE
 # --------------------------------------------------
-
 
 def randomize_board():
     """
@@ -311,7 +492,6 @@ def randomize_board():
                 positions.append((r, c))
 
     peg_count = count_pegs()
-
     center = len(board_layout) // 2
 
     # Clear selected peg.
@@ -327,6 +507,8 @@ def randomize_board():
         board_layout[center][center] = 1
 
         check_game_over()
+        _record_snapshot("randomize")
+
         return True
 
     # Randomize until a playable configuration is found.
@@ -348,6 +530,8 @@ def randomize_board():
         if has_valid_moves():
 
             game_status_message = "Board Randomized"
+            _record_snapshot("randomize")
+
             return True
 
     # Restore the board if no playable arrangement is found.
@@ -356,9 +540,6 @@ def randomize_board():
     check_game_over()
 
     return False
-
-
-
 def attempt_move(start_pos, end_pos):
     """
     Execute a valid orthogonal single-peg jump.
@@ -412,6 +593,7 @@ def attempt_move(start_pos, end_pos):
     selected_peg = None
 
     check_game_over()
+    _record_snapshot("move")
 
     return True
 
@@ -446,6 +628,7 @@ def start_auto_play():
     )
 
     game_status_message = "Auto Play: Running"
+    _record_snapshot("autoplay_started")
 
     return True
 
@@ -501,6 +684,7 @@ def stop_auto_play():
 
     if was_running:
         game_status_message = "Auto Play Stopped"
+        _record_snapshot("autoplay_stopped")
 
     return was_running
 
@@ -515,6 +699,11 @@ def update_game(current_time=None):
     """
 
     global last_auto_move_time
+
+    update_replay(current_time)
+
+    if replay_active:
+        return
 
     if not auto_play_active:
         return
@@ -565,7 +754,7 @@ def draw_ui(screen, mouse_pos):
         f"Mode: {game_mode}",
         font_label,
         current_text_color,
-        475
+        555
     )
 
     # Draw action buttons.
@@ -573,6 +762,8 @@ def draw_ui(screen, mouse_pos):
     randomize_btn.draw(screen, mouse_pos)
     auto_play_btn.draw(screen, mouse_pos)
     stop_auto_btn.draw(screen, mouse_pos)
+    record_game_btn.draw(screen, mouse_pos)
+    replay_game_btn.draw(screen, mouse_pos)
 
     # Draw closed dropdowns first.
     for dd in dropdowns:
@@ -699,6 +890,7 @@ def handle_event(event):
     global current_peg_color
     global selected_peg
     global show_reset_confirm
+    global recording_active
 
     if show_reset_confirm:
 
@@ -788,18 +980,39 @@ def handle_event(event):
     if randomize_btn.is_clicked(event):
 
         randomize_board()
+
         return
 
     # Auto Play button.
     if auto_play_btn.is_clicked(event):
 
         start_auto_play()
+
         return
 
     # Stop Auto Play button.
     if stop_auto_btn.is_clicked(event):
 
         stop_auto_play()
+
+        return
+
+    # Record Game toggles recording on/off.
+    if record_game_btn.is_clicked(event):
+
+        if recording_active:
+            stop_recording(save_file=True)
+
+        else:
+            start_recording()
+
+        return
+
+    # Replay Game opens a recorded file.
+    if replay_game_btn.is_clicked(event):
+
+        load_replay()
+
         return
 
     # Do not allow manual moves after game over.
